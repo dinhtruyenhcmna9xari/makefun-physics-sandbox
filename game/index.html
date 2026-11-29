@@ -233,16 +233,18 @@ function clearWorld() {
 }
 function presetTower() {
   clearWorld();
-  const cx = 640, base = FLOOR - 30;
-  for (let row = 0; row < 4; row++) spawnBox(cx, base - row * 62, 60, row % 2 ? "#38bdf8" : "#818cf8");
-  spawnStar(cx, base - 4 * 62 - 24);
+  const base = FLOOR - 30;
+  spawnBox(640 - 38, base, 60, "#38bdf8");
+  spawnBox(640 + 38, base, 60, "#818cf8");
+  spawnBox(640, base - 76, 60, "#38bdf8");
+  spawnStar(640, base - 76 - 30 - 22);
 }
 function presetBridge() {
   clearWorld();
-  spawnBox(300, FLOOR - 30, 70, "#64748b"); spawnBox(300, FLOOR - 92, 70, "#64748b");
-  spawnBox(980, FLOOR - 30, 70, "#64748b"); spawnBox(980, FLOOR - 92, 70, "#64748b");
+  spawnBox(300, FLOOR - 30, 70, "#64748b"); spawnBox(300, FLOOR - 106, 70, "#64748b");
+  spawnBox(980, FLOOR - 30, 70, "#64748b"); spawnBox(980, FLOOR - 106, 70, "#64748b");
   const planks = [];
-  for (let i = 0; i < 9; i++) planks.push(spawnPlank(360 + i * 70, FLOOR - 150, 72, "#a78bfa"));
+  for (let i = 0; i < 9; i++) planks.push(spawnPlank(330 + i * 86, FLOOR - 150, 72, "#a78bfa"));
   for (let i = 1; i < planks.length; i++) addStick(planks[i - 1][1], planks[i][0], "link");
   planks[0][0].pinned = true;
   planks[planks.length - 1][1].pinned = true;
