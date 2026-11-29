@@ -1,0 +1,340 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Verlet Playground — physics sandbox</title>
+<style>
+  :root { color-scheme: light; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; background: #0f172a; color: #e2e8f0; }
+  header { display: flex; align-items: baseline; gap: 12px; padding: 10px 16px; background: #1e293b; border-bottom: 1px solid #334155; flex-wrap: wrap; }
+  header h1 { font-size: 20px; margin: 0; color: #f8fafc; }
+  header p { margin: 0; color: #94a3b8; font-size: 13px; }
+  .toolbar { display: flex; gap: 8px; padding: 10px 16px; background: #16213a; flex-wrap: wrap; align-items: center; }
+  .toolbar .group { display: flex; gap: 6px; align-items: center; padding-right: 10px; margin-right: 4px; border-right: 1px solid #334155; }
+  .toolbar .group:last-child { border-right: 0; }
+  button { background: #334155; color: #f1f5f9; border: 1px solid #475569; border-radius: 8px; padding: 7px 12px; font-size: 14px; cursor: pointer; }
+  button:hover { background: #475569; }
+  button.active { background: #f97316; border-color: #fdba74; color: #fff7ed; }
+  button.primary { background: #0284c7; border-color: #38bdf8; }
+  label { font-size: 13px; color: #cbd5e1; display: flex; gap: 6px; align-items: center; }
+  input[type="range"] { width: 120px; }
+  main { padding: 12px 16px 20px; }
+  #stage { background: #111c33; border: 1px solid #334155; border-radius: 12px; overflow: hidden; }
+  canvas { display: block; width: 100%; height: auto; touch-action: none; cursor: crosshair; }
+  .hud { display: flex; gap: 18px; padding: 8px 4px 0; font-size: 13px; color: #94a3b8; flex-wrap: wrap; }
+  .hud b { color: #e2e8f0; }
+  footer { padding: 0 16px 20px; color: #64748b; font-size: 13px; }
+  footer code { color: #94a3b8; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Verlet Playground</h1>
+  <p>A physics sandbox — drop balls, stack boxes, build bridges, swing ropes. Runs offline, no account, no network.</p>
+</header>
+<div class="toolbar">
+  <div class="group" id="tools">
+    <button data-tool="ball" class="active">Ball</button>
+    <button data-tool="box">Box</button>
+    <button data-tool="plank">Plank</button>
+    <button data-tool="rope">Rope</button>
+    <button data-tool="grab">Grab</button>
+    <button data-tool="pin">Pin</button>
+    <button data-tool="erase">Eraser</button>
+  </div>
+  <div class="group" id="presets">
+    <button data-preset="tower">Tower</button>
+    <button data-preset="bridge">Bridge</button>
+    <button data-preset="pendulum">Pendulum</button>
+    <button data-preset="dominoes">Dominoes</button>
+    <button data-preset="pit">Ball pit</button>
+  </div>
+  <div class="group">
+    <button id="pauseBtn">Pause</button>
+    <label>Gravity <input id="gravity" type="range" min="0" max="1.5" step="0.05" value="0.5"> <span id="gravityVal">0.50</span></label>
+    <button id="clearBtn">Clear</button>
+    <button id="saveBtn" class="primary">Save PNG</button>
+  </div>
+</div>
+<main>
+  <div id="stage"><canvas id="cv" width="1280" height="720"></canvas></div>
+  <div class="hud">
+    <span>Tool: <b id="toolName">Ball</b></span>
+    <span>Particles: <b id="pcount">0</b></span>
+    <span>Links: <b id="scount">0</b></span>
+    <span>FPS: <b id="fps">60</b></span>
+    <span>Star height: <b id="starH">—</b></span>
+    <span id="starMsg"></span>
+  </div>
+</main>
+<footer>
+  <p>Click to place the selected tool. Grab drags things around, Pin freezes a point in the air, Eraser removes it. Challenge: build a tower under the gold star, then knock the star down with a ball.</p>
+  <p>Physics: Verlet integration, distance constraints, circle collisions. Everything runs locally in your browser.</p>
+</footer>
+<script>
+"use strict";
+// Verlet Playground — a small deterministic physics sandbox.
+// No dependencies, no network. All state lives in `parts` and `sticks`.
+const cv = document.getElementById("cv");
+const ctx = cv.getContext("2d");
+const W = cv.width, H = cv.height, FLOOR = H - 8;
+let gravity = 0.5, paused = false, tool = "ball";
+let parts = [], sticks = [], boxes = [];
+let nextId = 1, frames = 0, lastFpsT = performance.now(), fps = 60;
+let mouse = { x: 0, y: 0, down: false };
+let grabbed = null, star = null, starDown = false;
+
+function addPart(x, y, r, color) {
+  const p = { id: nextId++, x, y, px: x, py: y, r, pinned: false, color };
+  parts.push(p);
+  return p;
+}
+function addStick(a, b, kind) {
+  const s = { a, b, kind: kind || "link", len: Math.hypot(a.x - b.x, a.y - b.y) || 1 };
+  sticks.push(s);
+  return s;
+}
+function removePart(p) {
+  parts = parts.filter(q => q !== p);
+  sticks = sticks.filter(s => s.a !== p && s.b !== p);
+  boxes = boxes.filter(b => b.indexOf(p) < 0);
+  if (star === p) star = null;
+}
+function spawnBall(x, y, r, color) {
+  return addPart(x, y, r || 18, color || "#fb923c");
+}
+function tossBall(x, y, r, color, vx) {
+  const p = spawnBall(x, y, r, color);
+  p.px = x - (vx || 0);
+  return p;
+}
+function spawnStar(x, y) {
+  star = spawnBall(x, y, 22, "#facc15");
+  starDown = false;
+  return star;
+}
+function spawnBox(x, y, s, color) {
+  const h = (s || 60) / 2, c = color || "#38bdf8";
+  const a = addPart(x - h, y - h, 7, c), b = addPart(x + h, y - h, 7, c);
+  const d = addPart(x + h, y + h, 7, c), e = addPart(x - h, y + h, 7, c);
+  addStick(a, b, "box"); addStick(b, d, "box"); addStick(d, e, "box"); addStick(e, a, "box");
+  addStick(a, d, "box"); addStick(b, e, "box");
+  boxes.push([a, b, d, e]);
+  return [a, b, d, e];
+}
+function spawnPlank(x, y, len, color) {
+  const h = (len || 140) / 2, c = color || "#a78bfa";
+  const a = addPart(x - h, y, 7, c), b = addPart(x + h, y, 7, c);
+  addStick(a, b, "plank");
+  return [a, b];
+}
+function spawnStandingPlank(x, y, color) {
+  const c = color || "#f472b6";
+  const a = addPart(x, y - 45, 7, c), b = addPart(x, y + 45, 7, c);
+  addStick(a, b, "plank");
+  return [a, b];
+}
+function spawnRope(x, y, n, seg, color) {
+  const c = color || "#e2e8f0";
+  let prev = addPart(x, y, 5, c);
+  prev.pinned = true;
+  const chain = [prev];
+  for (let i = 1; i < (n || 8); i++) {
+    const p = addPart(x, y + i * (seg || 20), 5, c);
+    addStick(prev, p, "rope");
+    prev = p; chain.push(p);
+  }
+  return chain;
+}
+function step() {
+  for (const p of parts) {
+    if (p.pinned) { p.px = p.x; p.py = p.y; continue; }
+    const vx = (p.x - p.px) * 0.995, vy = (p.y - p.py) * 0.995;
+    p.px = p.x; p.py = p.y;
+    p.x += vx; p.y += vy + gravity;
+  }
+  for (let it = 0; it < 3; it++) {
+    for (const s of sticks) {
+      const dx = s.b.x - s.a.x, dy = s.b.y - s.a.y;
+      const dist = Math.hypot(dx, dy) || 0.0001, diff = (dist - s.len) / dist;
+      const wa = s.a.pinned ? 0 : 0.5, wb = s.b.pinned ? 0 : 0.5;
+      const sum = wa + wb; if (!sum) continue;
+      s.a.x += dx * diff * (wa / sum); s.a.y += dy * diff * (wa / sum);
+      s.b.x -= dx * diff * (wb / sum); s.b.y -= dy * diff * (wb / sum);
+    }
+    for (const p of parts) {
+      if (p.pinned) continue;
+      if (p.x < p.r) p.x = p.r;
+      if (p.x > W - p.r) p.x = W - p.r;
+      if (p.y < p.r) p.y = p.r;
+      if (p.y > FLOOR - p.r) p.y = FLOOR - p.r;
+    }
+    for (let i = 0; i < parts.length; i++) {
+      for (let j = i + 1; j < parts.length; j++) {
+        const a = parts[i], b = parts[j];
+        const dx = b.x - a.x, dy = b.y - a.y;
+        const min = a.r + b.r, d2 = dx * dx + dy * dy;
+        if (d2 >= min * min || d2 === 0) continue;
+        const d = Math.sqrt(d2), overlap = min - d;
+        const ux = dx / d, uy = dy / d;
+        const wa = a.pinned ? 0 : 1, wb = b.pinned ? 0 : 1, sum = wa + wb;
+        if (!sum) continue;
+        a.x -= ux * overlap * (wa / sum); a.y -= uy * overlap * (wa / sum);
+        b.x += ux * overlap * (wb / sum); b.y += uy * overlap * (wb / sum);
+      }
+    }
+  }
+}
+function draw() {
+  ctx.clearRect(0, 0, W, H);
+  ctx.fillStyle = "#111c33"; ctx.fillRect(0, 0, W, H);
+  ctx.strokeStyle = "#1e293b"; ctx.lineWidth = 1;
+  for (let x = 0; x <= W; x += 40) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke(); }
+  for (let y = 0; y <= H; y += 40) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke(); }
+  ctx.fillStyle = "#0b1220"; ctx.fillRect(0, FLOOR, W, H - FLOOR);
+  ctx.fillStyle = "#334155"; ctx.fillRect(0, FLOOR, W, 2);
+  for (const b of boxes) {
+    ctx.beginPath(); ctx.moveTo(b[0].x, b[0].y);
+    for (let i = 1; i < 4; i++) ctx.lineTo(b[i].x, b[i].y);
+    ctx.closePath();
+    ctx.fillStyle = b[0].color; ctx.globalAlpha = 0.9; ctx.fill(); ctx.globalAlpha = 1;
+    ctx.strokeStyle = "#0f172a"; ctx.lineWidth = 2; ctx.stroke();
+  }
+  for (const s of sticks) {
+    if (s.kind === "box") continue;
+    ctx.beginPath(); ctx.moveTo(s.a.x, s.a.y); ctx.lineTo(s.b.x, s.b.y);
+    if (s.kind === "rope") { ctx.strokeStyle = "#e2e8f0"; ctx.lineWidth = 2; }
+    else { ctx.strokeStyle = s.a.color; ctx.lineWidth = 10; }
+    ctx.lineCap = "round"; ctx.stroke();
+  }
+  for (const p of parts) {
+    const isCorner = boxes.some(b => b.indexOf(p) >= 0);
+    if (isCorner || p.r <= 5) continue;
+    ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+    ctx.fillStyle = p.color; ctx.fill();
+    ctx.strokeStyle = "#0f172a"; ctx.lineWidth = 2; ctx.stroke();
+    ctx.beginPath(); ctx.arc(p.x - p.r * 0.3, p.y - p.r * 0.3, p.r * 0.35, 0, Math.PI * 2);
+    ctx.fillStyle = "rgba(255,255,255,0.45)"; ctx.fill();
+    if (p === star) {
+      ctx.fillStyle = "#0f172a"; ctx.font = "bold 20px system-ui"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+      ctx.fillText("★", p.x, p.y + 1);
+    }
+    if (p.pinned) {
+      ctx.beginPath(); ctx.arc(p.x, p.y, 4, 0, Math.PI * 2);
+      ctx.fillStyle = "#facc15"; ctx.fill();
+    }
+  }
+}
+function clearWorld() {
+  parts = []; sticks = []; boxes = []; star = null; starDown = false;
+  document.getElementById("starMsg").textContent = "";
+}
+function presetTower() {
+  clearWorld();
+  const cx = 640, base = FLOOR - 30;
+  for (let row = 0; row < 4; row++) spawnBox(cx, base - row * 62, 60, row % 2 ? "#38bdf8" : "#818cf8");
+  spawnStar(cx, base - 4 * 62 - 24);
+}
+function presetBridge() {
+  clearWorld();
+  spawnBox(300, FLOOR - 30, 70, "#64748b"); spawnBox(300, FLOOR - 92, 70, "#64748b");
+  spawnBox(980, FLOOR - 30, 70, "#64748b"); spawnBox(980, FLOOR - 92, 70, "#64748b");
+  const planks = [];
+  for (let i = 0; i < 9; i++) planks.push(spawnPlank(360 + i * 70, FLOOR - 150, 72, "#a78bfa"));
+  for (let i = 1; i < planks.length; i++) addStick(planks[i - 1][1], planks[i][0], "link");
+  planks[0][0].pinned = true;
+  planks[planks.length - 1][1].pinned = true;
+  spawnBall(640, FLOOR - 200, 18, "#fb923c");
+}
+function presetPendulum() {
+  clearWorld();
+  const chain = spawnRope(640, 30, 10, 20, "#e2e8f0");
+  const end = chain[chain.length - 1];
+  const ball = spawnBall(640, 252, 26, "#2dd4bf");
+  ball.px = 640 - 4;
+  addStick(end, ball, "rope");
+}
+function presetDominoes() {
+  clearWorld();
+  for (let i = 0; i < 7; i++) spawnStandingPlank(320 + i * 80, FLOOR - 45, "#f472b6");
+  tossBall(180, FLOOR - 20, 20, "#fb923c", 9);
+}
+function presetPit() {
+  clearWorld();
+  const palette = ["#fb923c", "#38bdf8", "#a78bfa", "#34d399", "#f472b6", "#facc15"];
+  for (let i = 0; i < 24; i++) {
+    spawnBall(480 + (i % 6) * 48, 120 + Math.floor(i / 6) * 48, 18, palette[i % palette.length]);
+  }
+}
+function pos(e) {
+  const r = cv.getBoundingClientRect();
+  return { x: (e.clientX - r.left) * (W / r.width), y: (e.clientY - r.top) * (H / r.height) };
+}
+function nearestPart(x, y, maxD) {
+  let best = null, bd = maxD || 40;
+  for (const p of parts) { const d = Math.hypot(p.x - x, p.y - y); if (d < bd) { bd = d; best = p; } }
+  return best;
+}
+cv.addEventListener("pointerdown", e => {
+  const p = pos(e); mouse.down = true; mouse.x = p.x; mouse.y = p.y;
+  cv.setPointerCapture(e.pointerId);
+  if (tool === "grab") { grabbed = nearestPart(p.x, p.y, 60); }
+  else if (tool === "pin") { const q = nearestPart(p.x, p.y, 40); if (q) q.pinned = !q.pinned; }
+  else if (tool === "erase") { const q = nearestPart(p.x, p.y, 40); if (q) removePart(q); }
+  else if (tool === "ball") spawnBall(p.x, p.y, 18, "#fb923c");
+  else if (tool === "box") spawnBox(p.x, p.y, 60, "#38bdf8");
+  else if (tool === "plank") spawnPlank(p.x, p.y, 140, "#a78bfa");
+  else if (tool === "rope") spawnRope(p.x, p.y, 8, 20, "#e2e8f0");
+});
+cv.addEventListener("pointermove", e => {
+  const p = pos(e); mouse.x = p.x; mouse.y = p.y;
+  if (grabbed) { grabbed.x = p.x; grabbed.y = p.y; grabbed.px = p.x; grabbed.py = p.y; }
+  if (mouse.down && tool === "erase") { const q = nearestPart(p.x, p.y, 40); if (q) removePart(q); }
+});
+cv.addEventListener("pointerup", () => { mouse.down = false; grabbed = null; });
+document.getElementById("tools").addEventListener("click", e => {
+  const b = e.target.closest("button[data-tool]"); if (!b) return;
+  tool = b.dataset.tool;
+  document.querySelectorAll("#tools button").forEach(x => x.classList.toggle("active", x === b));
+  document.getElementById("toolName").textContent = b.textContent;
+});
+document.getElementById("presets").addEventListener("click", e => {
+  const b = e.target.closest("button[data-preset]"); if (!b) return;
+  ({ tower: presetTower, bridge: presetBridge, pendulum: presetPendulum, dominoes: presetDominoes, pit: presetPit })[b.dataset.preset]();
+});
+document.getElementById("pauseBtn").addEventListener("click", e => { paused = !paused; e.target.textContent = paused ? "Play" : "Pause"; });
+document.getElementById("gravity").addEventListener("input", e => { gravity = parseFloat(e.target.value); document.getElementById("gravityVal").textContent = gravity.toFixed(2); });
+document.getElementById("clearBtn").addEventListener("click", clearWorld);
+document.getElementById("saveBtn").addEventListener("click", () => {
+  cv.toBlob(blob => {
+    if (!blob) return;
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = "verlet-playground.png";
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  }, "image/png");
+});
+function loop() {
+  requestAnimationFrame(loop);
+  if (!paused) step();
+  draw();
+  frames++;
+  const now = performance.now();
+  if (now - lastFpsT >= 500) { fps = Math.round(frames * 1000 / (now - lastFpsT)); frames = 0; lastFpsT = now; }
+  document.getElementById("pcount").textContent = parts.length;
+  document.getElementById("scount").textContent = sticks.length;
+  document.getElementById("fps").textContent = fps;
+  const sh = document.getElementById("starH");
+  if (star) {
+    sh.textContent = Math.max(0, Math.round(FLOOR - star.r - star.y)) + " px";
+    if (!starDown && star.y + star.r >= FLOOR - 1) { starDown = true; document.getElementById("starMsg").textContent = "The star has fallen — nice shot!"; }
+  } else sh.textContent = "—";
+}
+presetTower();
+loop();
+</script>
+</body>
+</html>
